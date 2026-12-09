@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { FiSettings } from "react-icons/fi";
 
 import useSavingBucketStore from "../../store/savingBucketStore";
 import useSavingAllocationStore from "../../store/savingAllocationStore";
@@ -12,7 +13,13 @@ import DistributionModal from "./DistributionModal";
 import WithdrawModal from "./WithdrawModal";
 import TransferModal from "./TransferModal";
 import ArchiveBucketDialog from "./ArchiveBucketDialog";
+import WatchlistSettingsModal from "./WatchlistSettingsModal";
 import { formatAmount } from "./bucketMeta";
+import {
+  getBucketWatchlist,
+  saveBucketWatchlist,
+} from "../../services/bucketWatchlistService";
+import { showToast } from "../../store/toastStore";
 
 const SavingsDistribution = () => {
   const { buckets, loading: loadingBuckets, getBuckets } = useSavingBucketStore();
@@ -27,10 +34,49 @@ const SavingsDistribution = () => {
   const [transferBucket, setTransferBucket] = useState(null);
   const [archiveBucket, setArchiveBucket] = useState(null);
 
+  const [watchlistOpen, setWatchlistOpen] = useState(false);
+  const [watchlistLoading, setWatchlistLoading] = useState(false);
+  const [watchlistSaving, setWatchlistSaving] = useState(false);
+  const [selectedBucketIds, setSelectedBucketIds] = useState([]);
+  const [draftBucketIds, setDraftBucketIds] = useState([]);
+
+  const loadWatchlist = async (bucketList) => {
+    setWatchlistLoading(true);
+    try {
+      const response = await getBucketWatchlist();
+      const activeIds = bucketList.map((bucket) => Number(bucket.id));
+
+      if (response.success && response.data) {
+        const validIds = (response.data.bucketIds || [])
+          .map((id) => Number(id))
+          .filter((id) => activeIds.includes(id));
+
+        // Default = all; otherwise keep remaining valid picks (even if empty).
+        if (response.data.isDefault) {
+          setSelectedBucketIds(activeIds);
+        } else {
+          setSelectedBucketIds(validIds);
+        }
+        return;
+      }
+
+      setSelectedBucketIds(activeIds);
+    } catch {
+      setSelectedBucketIds(bucketList.map((bucket) => Number(bucket.id)));
+    } finally {
+      setWatchlistLoading(false);
+    }
+  };
+
   useEffect(() => {
     getBuckets();
     getPending();
   }, []);
+
+  useEffect(() => {
+    if (loadingBuckets) return;
+    loadWatchlist(buckets);
+  }, [loadingBuckets, buckets.length]);
 
   const refreshAll = async () => {
     await Promise.all([
@@ -45,6 +91,64 @@ const SavingsDistribution = () => {
     () => buckets.reduce((sum, bucket) => sum + Number(bucket.balance || 0), 0),
     [buckets]
   );
+
+  // Always intersect with live buckets so deleted/archived ids never break UI.
+  const activeSelectedIds = useMemo(() => {
+    const activeSet = new Set(buckets.map((bucket) => Number(bucket.id)));
+    return selectedBucketIds.filter((id) => activeSet.has(Number(id)));
+  }, [buckets, selectedBucketIds]);
+
+  const watchTotal = useMemo(() => {
+    const selectedSet = new Set(activeSelectedIds.map((id) => Number(id)));
+    return buckets.reduce((sum, bucket) => {
+      if (!selectedSet.has(Number(bucket.id))) return sum;
+      return sum + Number(bucket.balance || 0);
+    }, 0);
+  }, [buckets, activeSelectedIds]);
+
+  const openWatchlist = () => {
+    setDraftBucketIds([...activeSelectedIds]);
+    setWatchlistOpen(true);
+  };
+
+  const toggleDraftBucket = (bucketId) => {
+    setDraftBucketIds((prev) => {
+      const id = Number(bucketId);
+      return prev.includes(id)
+        ? prev.filter((item) => item !== id)
+        : [...prev, id];
+    });
+  };
+
+  const handleSaveWatchlist = async () => {
+    try {
+      setWatchlistSaving(true);
+      const response = await saveBucketWatchlist(draftBucketIds);
+
+      if (!response.success) {
+        showToast("error", response.message || "Failed to save watchlist.");
+        return;
+      }
+
+      const activeSet = new Set(buckets.map((bucket) => Number(bucket.id)));
+      const validIds = (response.data?.bucketIds || [])
+        .map((id) => Number(id))
+        .filter((id) => activeSet.has(id));
+
+      setSelectedBucketIds(validIds);
+      setWatchlistOpen(false);
+      showToast("success", "Watchlist updated.");
+    } catch (error) {
+      showToast(
+        "error",
+        error.response?.data?.message ||
+          error.message ||
+          "Failed to save watchlist."
+      );
+    } finally {
+      setWatchlistSaving(false);
+    }
+  };
 
   return (
     <section className="mb-4">
@@ -61,7 +165,7 @@ const SavingsDistribution = () => {
           <button type="button" onClick={() => setCreateOpen(true)} className="shrink-0 rounded-full bg-[#5a189a] px-3 py-1.5 text-[11px] font-medium text-white transition hover:bg-[#7b2cbf]">+ Create Bucket</button>
         </div>
 
-        <div className="mb-3 grid grid-cols-2 gap-2">
+        <div className="mb-2 grid grid-cols-2 gap-2">
           <div className="rounded-2xl border border-[#3c096c] bg-[#3c096c]/30 px-3 py-2.5">
             <p className="text-[10px] uppercase tracking-[0.14em] text-[#9d4edd]">Buckets</p>
             <p className="mt-1 text-lg font-semibold text-white">{buckets.length}</p>
@@ -70,6 +174,34 @@ const SavingsDistribution = () => {
             <p className="text-[10px] uppercase tracking-[0.14em] text-[#9d4edd]">Total Balance</p>
             <p className="mt-1 text-lg font-semibold text-white">{formatAmount(totalBucketBalance)}</p>
           </div>
+        </div>
+
+        <div className="mb-3 grid grid-cols-2 gap-2">
+          <div className="rounded-2xl border border-[#a78bfa]/25 bg-[#2e1065]/40 px-3 py-2.5">
+            <p className="text-[10px] uppercase tracking-[0.14em] text-[#c4b5fd]">Watchlist</p>
+            <p className="mt-1 text-lg font-semibold text-white">
+              {activeSelectedIds.length}
+              <span className="text-sm font-normal text-[#9d4edd]">
+                /{buckets.length}
+              </span>
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={openWatchlist}
+            disabled={watchlistLoading || buckets.length === 0}
+            className="rounded-2xl border border-[#a78bfa]/25 bg-[#2e1065]/40 px-3 py-2.5 text-left transition active:scale-[0.99] disabled:opacity-50"
+          >
+            <div className="flex items-center justify-between gap-1">
+              <p className="text-[10px] uppercase tracking-[0.14em] text-[#c4b5fd]">
+                Watch Total
+              </p>
+              <FiSettings size={12} className="text-[#c4b5fd]" />
+            </div>
+            <p className="mt-1 text-lg font-semibold text-[#ddd6fe]">
+              {formatAmount(watchTotal)}
+            </p>
+          </button>
         </div>
 
         <div className="mb-3">
@@ -153,6 +285,19 @@ const SavingsDistribution = () => {
       <WithdrawModal open={Boolean(withdrawBucket)} bucket={withdrawBucket} onClose={() => setWithdrawBucket(null)} onSuccess={refreshAll} />
       <TransferModal open={Boolean(transferBucket)} bucket={transferBucket} buckets={buckets} onClose={() => setTransferBucket(null)} onSuccess={refreshAll} />
       <ArchiveBucketDialog open={Boolean(archiveBucket)} bucket={archiveBucket} onClose={() => setArchiveBucket(null)} onSuccess={refreshAll} />
+      <WatchlistSettingsModal
+        open={watchlistOpen}
+        buckets={buckets}
+        selectedBucketIds={draftBucketIds}
+        saving={watchlistSaving}
+        onClose={() => setWatchlistOpen(false)}
+        onToggleBucket={toggleDraftBucket}
+        onSelectAll={() =>
+          setDraftBucketIds(buckets.map((bucket) => Number(bucket.id)))
+        }
+        onClearAll={() => setDraftBucketIds([])}
+        onSave={handleSaveWatchlist}
+      />
     </section>
   );
 };
